@@ -1,25 +1,158 @@
 "use client";
 
-import { useEffect, useState, useRef } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 interface CryptoDashboardProps {
   endpoint: string;
   title: string;
 }
 
-export default function CryptoDashboard({ endpoint, title }: CryptoDashboardProps) {
-  const [prices, setPrices] = useState<Record<string, number>>({});
-  const [prevPrices, setPrevPrices] = useState<Record<string, number>>({});
-  const [status, setStatus] = useState<"connecting" | "connected" | "disconnected">("connecting");
+type ConnectionStatus = "connecting" | "connected" | "disconnected";
+type SortMode = "default" | "price-desc" | "change-desc" | "alpha";
+type ViewMode = "grid" | "table";
+
+interface FeedState {
+  prices: Record<string, number>;
+  prevPrices: Record<string, number>;
+  openPrices: Record<string, number>;
+  highPrices: Record<string, number>;
+  lowPrices: Record<string, number>;
+  history: Record<string, number[]>;
+  lastUpdated: number | null;
+}
+
+const INITIAL_FEED: FeedState = {
+  prices: {},
+  prevPrices: {},
+  openPrices: {},
+  highPrices: {},
+  lowPrices: {},
+  history: {},
+  lastUpdated: null,
+};
+
+const MAX_HISTORY_POINTS = 24;
+
+function formatPrice(price: number): string {
+  if (price >= 1000) {
+    return price.toLocaleString("en-US", {
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
+    });
+  }
+  if (price >= 1) {
+    return price.toLocaleString("en-US", {
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 4,
+    });
+  }
+  if (price >= 0.01) {
+    return price.toLocaleString("en-US", {
+      minimumFractionDigits: 4,
+      maximumFractionDigits: 5,
+    });
+  }
+  return price.toLocaleString("en-US", {
+    minimumFractionDigits: 6,
+    maximumFractionDigits: 8,
+  });
+}
+
+function formatDeltaPct(pct: number): string {
+  const abs = Math.abs(pct).toFixed(2);
+  if (pct > 0.0001) return `+${abs}%`;
+  if (pct < -0.0001) return `-${abs}%`;
+  return "0.00%";
+}
+
+function Sparkline({
+  points,
+  tone,
+}: {
+  points: number[];
+  tone: "up" | "down" | "flat";
+}) {
+  const colorClass =
+    tone === "up"
+      ? "text-[var(--color-up)]"
+      : tone === "down"
+        ? "text-[var(--color-down)]"
+        : "text-[var(--color-text-muted)]";
+
+  if (points.length < 2) {
+    return (
+      <svg
+        viewBox="0 0 120 32"
+        className={`h-8 w-full ${colorClass}`}
+        aria-hidden="true"
+      >
+        <line
+          x1="0"
+          y1="16"
+          x2="120"
+          y2="16"
+          stroke="currentColor"
+          strokeWidth="1.5"
+          strokeDasharray="3 3"
+          opacity="0.45"
+        />
+      </svg>
+    );
+  }
+
+  const min = Math.min(...points);
+  const max = Math.max(...points);
+  const span = max - min || 1;
+  const coords = points.map((value, idx) => {
+    const x = (idx / (points.length - 1)) * 120;
+    const y = 28 - ((value - min) / span) * 24;
+    return `${x.toFixed(1)},${y.toFixed(1)}`;
+  });
+
+  return (
+    <svg
+      viewBox="0 0 120 32"
+      className={`h-8 w-full ${colorClass}`}
+      aria-hidden="true"
+    >
+      <polyline
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.75"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        points={coords.join(" ")}
+      />
+    </svg>
+  );
+}
+
+export default function CryptoDashboard({
+  endpoint,
+  title,
+}: CryptoDashboardProps) {
+  const [feed, setFeed] = useState<FeedState>(INITIAL_FEED);
+  const [status, setStatus] = useState<ConnectionStatus>("connecting");
+  const [paused, setPaused] = useState(false);
+  const [query, setQuery] = useState("");
+  const [sortMode, setSortMode] = useState<SortMode>("default");
+  const [viewMode, setViewMode] = useState<ViewMode>("grid");
+
+  const pausedRef = useRef(paused);
+  pausedRef.current = paused;
   const ws = useRef<WebSocket | null>(null);
 
   useEffect(() => {
     let cancelled = false;
     let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
 
+    setFeed(INITIAL_FEED);
+    setStatus("connecting");
+
     const wsBaseUrl =
       process.env.NEXT_PUBLIC_WS_URL ??
-      (window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1"
+      (window.location.hostname === "localhost" ||
+      window.location.hostname === "127.0.0.1"
         ? "ws://localhost:8080"
         : "wss://real-time-api.shivam-gupta.in");
 
@@ -28,20 +161,53 @@ export default function CryptoDashboard({ endpoint, title }: CryptoDashboardProp
       const socket = new WebSocket(`${wsBaseUrl}${endpoint}`);
       ws.current = socket;
 
-      socket.onopen = () => setStatus("connected");
+      socket.onopen = () => {
+        if (!cancelled) setStatus("connected");
+      };
+
       socket.onclose = () => {
+        if (cancelled) return;
         setStatus("disconnected");
-        if (!cancelled) {
-          reconnectTimer = setTimeout(connect, 3000);
-        }
+        reconnectTimer = setTimeout(connect, 3000);
       };
 
       socket.onmessage = (event) => {
+        if (pausedRef.current) return;
         try {
-          const data = JSON.parse(event.data);
-          setPrices((prev) => {
-            setPrevPrices(prev);
-            return { ...prev, ...data };
+          const incoming = JSON.parse(event.data) as Record<string, number>;
+          setFeed((prev) => {
+            const nextPrices = { ...prev.prices, ...incoming };
+            const nextOpen = { ...prev.openPrices };
+            const nextHigh = { ...prev.highPrices };
+            const nextLow = { ...prev.lowPrices };
+            const nextHistory = { ...prev.history };
+
+            for (const [coin, price] of Object.entries(incoming)) {
+              if (typeof price !== "number" || !Number.isFinite(price)) continue;
+              if (nextOpen[coin] === undefined) nextOpen[coin] = price;
+              nextHigh[coin] =
+                nextHigh[coin] === undefined
+                  ? price
+                  : Math.max(nextHigh[coin], price);
+              nextLow[coin] =
+                nextLow[coin] === undefined
+                  ? price
+                  : Math.min(nextLow[coin], price);
+              const series = nextHistory[coin] ?? [];
+              nextHistory[coin] = [...series, price].slice(
+                -MAX_HISTORY_POINTS,
+              );
+            }
+
+            return {
+              prices: nextPrices,
+              prevPrices: prev.prices,
+              openPrices: nextOpen,
+              highPrices: nextHigh,
+              lowPrices: nextLow,
+              history: nextHistory,
+              lastUpdated: Date.now(),
+            };
           });
         } catch {
           // Ignore malformed frames
@@ -58,47 +224,397 @@ export default function CryptoDashboard({ endpoint, title }: CryptoDashboardProp
     };
   }, [endpoint]);
 
+  const rows = useMemo(() => {
+    const normalizedQuery = query.trim().toLowerCase();
+    const entries = Object.entries(feed.prices)
+      .filter(([coin]) =>
+        normalizedQuery ? coin.toLowerCase().includes(normalizedQuery) : true,
+      )
+      .map(([coin, price]) => {
+        const prevPrice = feed.prevPrices[coin];
+        const openPrice = feed.openPrices[coin] ?? price;
+        const deltaPct =
+          openPrice > 0 ? ((price - openPrice) / openPrice) * 100 : 0;
+        const tickDirection: "up" | "down" | "flat" =
+          prevPrice === undefined || price === prevPrice
+            ? "flat"
+            : price > prevPrice
+              ? "up"
+              : "down";
+
+        return {
+          coin,
+          price,
+          deltaPct,
+          tickDirection,
+          high: feed.highPrices[coin] ?? price,
+          low: feed.lowPrices[coin] ?? price,
+          series: feed.history[coin] ?? [price],
+        };
+      });
+
+    if (sortMode === "price-desc") {
+      entries.sort((a, b) => b.price - a.price);
+    } else if (sortMode === "change-desc") {
+      entries.sort((a, b) => b.deltaPct - a.deltaPct);
+    } else if (sortMode === "alpha") {
+      entries.sort((a, b) => a.coin.localeCompare(b.coin));
+    }
+
+    return entries;
+  }, [feed, query, sortMode]);
+
+  const totalAssets = Object.keys(feed.prices).length;
+
+  const statusMeta = paused
+    ? {
+        label: "Paused",
+        dot: "bg-[var(--color-text-muted)]",
+      }
+    : status === "connected"
+      ? {
+          label: "Live · 2s",
+          dot: "bg-[var(--color-up)]",
+        }
+      : status === "connecting"
+        ? {
+            label: "Connecting",
+            dot: "bg-[var(--color-accent)]",
+          }
+        : {
+            label: "Reconnecting",
+            dot: "bg-[var(--color-down)]",
+          };
+
   return (
-    <div className="max-w-6xl mx-auto p-8">
-      <div className="flex items-center justify-between mb-12">
-        <h1 className="text-4xl font-bold tracking-tight bg-gradient-to-r from-white to-white/60 bg-clip-text text-transparent">
-          {title}
-        </h1>
-        <div className="flex items-center gap-2 px-4 py-2 bg-white/5 rounded-full border border-white/10">
-          <div className={`w-2 h-2 rounded-full ${status === 'connected' ? 'bg-emerald-500 shadow-[0_0_10px_#10b981]' : 'bg-red-500'}`} />
-          <span className="text-xs font-medium uppercase tracking-widest text-white/60">{status}</span>
+    <div className="mx-auto max-w-6xl px-4 pt-6 sm:px-6 sm:pt-8">
+      {/* Header */}
+      <div className="flex flex-col gap-4 border-b border-[var(--color-border-subtle)] pb-5 sm:flex-row sm:items-end sm:justify-between">
+        <div>
+          <h1 className="text-2xl font-semibold tracking-[-0.02em] text-[var(--color-text-primary)] sm:text-3xl">
+            {title}
+          </h1>
+          <p className="mt-1 text-sm text-[var(--color-text-secondary)]">
+            Spot USDT trade feed ·{" "}
+            <span className="tabular-nums font-medium text-[var(--color-text-primary)]">
+              {totalAssets}
+            </span>{" "}
+            {totalAssets === 1 ? "pair" : "pairs"}
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <div
+            role="status"
+            aria-live="polite"
+            className="inline-flex min-h-[36px] items-center gap-2 rounded-lg border border-[var(--color-border-subtle)] bg-[var(--color-bg-surface)] px-3 text-xs font-medium text-[var(--color-text-secondary)]"
+          >
+            <span
+              aria-hidden="true"
+              className={`h-2 w-2 rounded-full ${statusMeta.dot}`}
+            />
+            <span>{statusMeta.label}</span>
+          </div>
+
+          <button
+            type="button"
+            aria-pressed={paused}
+            onClick={() => setPaused((p) => !p)}
+            className="control-btn inline-flex min-h-[36px] items-center gap-1.5 rounded-lg px-3 text-xs font-medium"
+          >
+            {paused ? (
+              <>
+                <svg
+                  width="13"
+                  height="13"
+                  viewBox="0 0 16 16"
+                  fill="currentColor"
+                  aria-hidden="true"
+                >
+                  <path d="M4 3.2v9.6l8-4.8-8-4.8z" />
+                </svg>
+                <span>Resume</span>
+              </>
+            ) : (
+              <>
+                <svg
+                  width="13"
+                  height="13"
+                  viewBox="0 0 16 16"
+                  fill="currentColor"
+                  aria-hidden="true"
+                >
+                  <rect x="3.5" y="3" width="3" height="10" rx="0.75" />
+                  <rect x="9.5" y="3" width="3" height="10" rx="0.75" />
+                </svg>
+                <span>Pause</span>
+              </>
+            )}
+          </button>
         </div>
       </div>
 
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-        {Object.entries(prices).length === 0 ? (
-          <div className="col-span-full py-20 text-center glass-card">
-            <p className="text-white/40 animate-pulse">Waiting for price feeds...</p>
+      {/* Filter, Sort & View Controls */}
+      <div className="mt-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <div className="relative w-full sm:max-w-xs">
+          <label htmlFor="pair-search" className="sr-only">
+            Filter pairs by ticker
+          </label>
+          <svg
+            width="15"
+            height="15"
+            viewBox="0 0 16 16"
+            fill="none"
+            aria-hidden="true"
+            className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-[var(--color-text-muted)]"
+          >
+            <circle
+              cx="7"
+              cy="7"
+              r="4.75"
+              stroke="currentColor"
+              strokeWidth="1.5"
+            />
+            <path
+              d="M10.5 10.5L13.5 13.5"
+              stroke="currentColor"
+              strokeWidth="1.5"
+              strokeLinecap="round"
+            />
+          </svg>
+          <input
+            id="pair-search"
+            type="search"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="Filter ticker (e.g. BTC, SOL)"
+            className="min-h-[40px] w-full rounded-lg border border-[var(--color-border-subtle)] bg-[var(--color-bg-surface)] pr-3 pl-9 text-base text-[var(--color-text-primary)] placeholder:text-[var(--color-text-muted)] sm:text-sm"
+          />
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <label htmlFor="sort-select" className="sr-only">
+            Sort pairs
+          </label>
+          <select
+            id="sort-select"
+            value={sortMode}
+            onChange={(e) => setSortMode(e.target.value as SortMode)}
+            className="min-h-[40px] rounded-lg border border-[var(--color-border-subtle)] bg-[var(--color-bg-surface)] px-3 text-sm text-[var(--color-text-secondary)]"
+          >
+            <option value="default">Sort: Feed order</option>
+            <option value="price-desc">Sort: Highest price</option>
+            <option value="change-desc">Sort: Session %</option>
+            <option value="alpha">Sort: Ticker A–Z</option>
+          </select>
+
+          <div
+            role="group"
+            aria-label="Layout view"
+            className="inline-flex rounded-lg border border-[var(--color-border-subtle)] bg-[var(--color-bg-surface)] p-0.5"
+          >
+            <button
+              type="button"
+              aria-pressed={viewMode === "grid"}
+              onClick={() => setViewMode("grid")}
+              className={`min-h-[34px] rounded-md px-3 text-xs font-medium transition-colors ${
+                viewMode === "grid"
+                  ? "bg-[var(--color-bg-subtle)] text-[var(--color-text-primary)]"
+                  : "text-[var(--color-text-secondary)]"
+              }`}
+            >
+              Grid
+            </button>
+            <button
+              type="button"
+              aria-pressed={viewMode === "table"}
+              onClick={() => setViewMode("table")}
+              className={`min-h-[34px] rounded-md px-3 text-xs font-medium transition-colors ${
+                viewMode === "table"
+                  ? "bg-[var(--color-bg-subtle)] text-[var(--color-text-primary)]"
+                  : "text-[var(--color-text-secondary)]"
+              }`}
+            >
+              Table
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {/* Content */}
+      <div className="mt-5">
+        {totalAssets === 0 ? (
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+            {Array.from({ length: 6 }).map((_, i) => (
+              <div
+                key={i}
+                className="surface-card flex h-[152px] flex-col justify-between rounded-2xl p-5"
+              >
+                <div className="flex items-center justify-between">
+                  <div className="h-4 w-16 rounded bg-[var(--color-bg-subtle)]" />
+                  <div className="h-5 w-14 rounded bg-[var(--color-bg-subtle)]" />
+                </div>
+                <div className="h-8 w-36 rounded bg-[var(--color-bg-subtle)]" />
+                <div className="h-4 w-full rounded bg-[var(--color-bg-subtle)]" />
+              </div>
+            ))}
+          </div>
+        ) : rows.length === 0 ? (
+          <div className="surface-card rounded-2xl px-6 py-12 text-center">
+            <p className="text-sm font-medium text-[var(--color-text-primary)]">
+              No pairs match “{query}”
+            </p>
+            <button
+              type="button"
+              onClick={() => setQuery("")}
+              className="control-btn mt-3 inline-flex min-h-[36px] items-center rounded-lg px-3.5 text-xs font-medium"
+            >
+              Clear filter
+            </button>
+          </div>
+        ) : viewMode === "grid" ? (
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+            {rows.map((item) => {
+              const trendTone: "up" | "down" | "flat" =
+                item.deltaPct > 0.0001
+                  ? "up"
+                  : item.deltaPct < -0.0001
+                    ? "down"
+                    : item.tickDirection;
+
+              const badgeStyle =
+                trendTone === "up"
+                  ? "bg-[var(--color-up-soft)] text-[var(--color-up)]"
+                  : trendTone === "down"
+                    ? "bg-[var(--color-down-soft)] text-[var(--color-down)]"
+                    : "bg-[var(--color-bg-subtle)] text-[var(--color-text-secondary)]";
+
+              const arrow =
+                item.tickDirection === "up"
+                  ? "▲"
+                  : item.tickDirection === "down"
+                    ? "▼"
+                    : "•";
+
+              return (
+                <article
+                  key={item.coin}
+                  className="surface-card flex flex-col justify-between gap-4 rounded-2xl p-5"
+                >
+                  <div className="flex items-start justify-between gap-3">
+                    <div>
+                      <div className="flex items-baseline gap-1.5">
+                        <h2 className="text-sm font-semibold uppercase tracking-wide text-[var(--color-text-primary)]">
+                          {item.coin}
+                        </h2>
+                        <span className="text-xs text-[var(--color-text-muted)]">
+                          / USDT
+                        </span>
+                      </div>
+                      <p className="mt-1.5 font-mono text-2xl font-semibold tracking-tight tabular-nums text-[var(--color-text-primary)]">
+                        ${formatPrice(item.price)}
+                      </p>
+                    </div>
+
+                    <span
+                      className={`inline-flex items-center gap-1 rounded-md px-2 py-1 font-mono text-xs font-medium tabular-nums ${badgeStyle}`}
+                    >
+                      <span aria-hidden="true">{arrow}</span>
+                      <span>{formatDeltaPct(item.deltaPct)}</span>
+                    </span>
+                  </div>
+
+                  <Sparkline points={item.series} tone={trendTone} />
+
+                  <div className="flex items-center justify-between border-t border-[var(--color-border-subtle)] pt-3 text-xs text-[var(--color-text-muted)]">
+                    <span className="tabular-nums">
+                      L{" "}
+                      <span className="font-mono text-[var(--color-text-secondary)]">
+                        ${formatPrice(item.low)}
+                      </span>
+                    </span>
+                    <span className="tabular-nums">
+                      H{" "}
+                      <span className="font-mono text-[var(--color-text-secondary)]">
+                        ${formatPrice(item.high)}
+                      </span>
+                    </span>
+                  </div>
+                </article>
+              );
+            })}
           </div>
         ) : (
-          Object.entries(prices).map(([coin, price]) => {
-            const prevPrice = prevPrices[coin];
-            const direction = prevPrice === undefined || price === prevPrice ? 'stable' : price > prevPrice ? 'up' : 'down';
-            
-            return (
-              <div key={coin} className="glass-card p-6 flex flex-col gap-4">
-                <div className="flex justify-between items-start">
-                  <div>
-                    <h2 className="text-sm font-bold uppercase tracking-widest text-white/40 mb-1">{coin}</h2>
-                    <p className="text-4xl font-mono font-bold tracking-tight">
-                      ${price.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 8 })}
-                    </p>
-                  </div>
-                  <div className={`text-xs px-2 py-1 rounded-md bg-white/5 border border-white/10 ${direction === 'up' ? 'price-up' : direction === 'down' ? 'price-down' : 'text-white/40'}`}>
-                    {direction === 'up' ? '▲ LIVE' : direction === 'down' ? '▼ LIVE' : '• LIVE'}
-                  </div>
-                </div>
-                <div className="h-[2px] w-full bg-white/5 overflow-hidden rounded-full">
-                   <div className={`h-full transition-all duration-1000 ${direction === 'up' ? 'bg-emerald-500 w-full' : direction === 'down' ? 'bg-red-500 w-full' : 'bg-white/10 w-0'}`} />
-                </div>
-              </div>
-            );
-          })
+          <div className="surface-card overflow-x-auto rounded-2xl">
+            <table className="w-full min-w-[540px] border-collapse text-left text-sm">
+              <thead>
+                <tr className="border-b border-[var(--color-border-subtle)] text-xs font-medium text-[var(--color-text-muted)]">
+                  <th scope="col" className="px-5 py-3.5">
+                    Pair
+                  </th>
+                  <th scope="col" className="px-4 py-3.5 text-right">
+                    Last Price
+                  </th>
+                  <th scope="col" className="px-4 py-3.5 text-right">
+                    Session %
+                  </th>
+                  <th scope="col" className="px-4 py-3.5 text-right">
+                    Session Low
+                  </th>
+                  <th scope="col" className="px-5 py-3.5 text-right">
+                    Session High
+                  </th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[var(--color-border-subtle)]">
+                {rows.map((item) => {
+                  const deltaColor =
+                    item.deltaPct > 0.0001
+                      ? "text-[var(--color-up)]"
+                      : item.deltaPct < -0.0001
+                        ? "text-[var(--color-down)]"
+                        : "text-[var(--color-text-secondary)]";
+                  const arrow =
+                    item.tickDirection === "up"
+                      ? "▲"
+                      : item.tickDirection === "down"
+                        ? "▼"
+                        : "•";
+
+                  return (
+                    <tr
+                      key={item.coin}
+                      className="transition-colors hover:bg-[var(--color-bg-surface-hover)]"
+                    >
+                      <td className="px-5 py-3.5 font-medium text-[var(--color-text-primary)]">
+                        <span className="uppercase">{item.coin}</span>{" "}
+                        <span className="text-xs font-normal text-[var(--color-text-muted)]">
+                          / USDT
+                        </span>
+                      </td>
+                      <td className="px-4 py-3.5 text-right font-mono font-medium tabular-nums text-[var(--color-text-primary)]">
+                        ${formatPrice(item.price)}
+                      </td>
+                      <td
+                        className={`px-4 py-3.5 text-right font-mono text-xs font-medium tabular-nums ${deltaColor}`}
+                      >
+                        <span aria-hidden="true" className="mr-1">
+                          {arrow}
+                        </span>
+                        {formatDeltaPct(item.deltaPct)}
+                      </td>
+                      <td className="px-4 py-3.5 text-right font-mono text-xs tabular-nums text-[var(--color-text-secondary)]">
+                        ${formatPrice(item.low)}
+                      </td>
+                      <td className="px-5 py-3.5 text-right font-mono text-xs tabular-nums text-[var(--color-text-secondary)]">
+                        ${formatPrice(item.high)}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
         )}
       </div>
     </div>
