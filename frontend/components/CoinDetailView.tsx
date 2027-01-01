@@ -29,41 +29,23 @@ interface CoinDetailViewProps {
   onSelectCoin: (coin: string) => void;
 }
 
-type Timeframe = "1m" | "5m" | "15m" | "1h" | "4h" | "1d" | "1w";
-
-interface Candle {
-  time: number;
-  open: number;
-  high: number;
-  low: number;
-  close: number;
-  volume: number;
-}
-
-interface DepthLevel {
-  price: number;
-  qty: number;
-  total: number;
-}
-
-interface TradeItem {
-  id: number;
-  price: number;
-  qty: number;
-  time: number;
-  isBuyerMaker: boolean;
-}
+type ChartRange = "live" | "15m" | "1h" | "4h" | "1d";
 
 interface Ticker24h {
   priceChange: number;
   priceChangePercent: number;
   highPrice: number;
   lowPrice: number;
-  volume: number;
   quoteVolume: number;
 }
 
-const TIMEFRAMES: Timeframe[] = ["1m", "5m", "15m", "1h", "4h", "1d", "1w"];
+const CHART_RANGES: { id: ChartRange; label: string }[] = [
+  { id: "live", label: "Live (2s)" },
+  { id: "15m", label: "15m" },
+  { id: "1h", label: "1h" },
+  { id: "4h", label: "4h" },
+  { id: "1d", label: "1d" },
+];
 
 function formatTime(ts: number): string {
   return new Date(ts).toLocaleTimeString("en-US", {
@@ -74,36 +56,31 @@ function formatTime(ts: number): string {
   });
 }
 
-function formatDateLabel(ts: number, tf: Timeframe): string {
+function formatAxisTime(ts: number, range: ChartRange): string {
   const d = new Date(ts);
-  if (tf === "1d" || tf === "1w") {
+  if (range === "1d") {
     return `${String(d.getMonth() + 1).padStart(2, "0")}/${String(d.getDate()).padStart(2, "0")}`;
+  }
+  if (range === "live") {
+    return formatTime(ts);
   }
   return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
 }
 
 function formatCompact(n: number): string {
-  if (n >= 1_000_000_000) return `${(n / 1_000_000_000).toFixed(2)}B`;
-  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(2)}M`;
-  if (n >= 1_000) return `${(n / 1_000).toFixed(2)}K`;
-  return n.toFixed(2);
+  if (n >= 1_000_000_000) return `$${(n / 1_000_000_000).toFixed(2)}B`;
+  if (n >= 1_000_000) return `$${(n / 1_000_000).toFixed(2)}M`;
+  if (n >= 1_000) return `$${(n / 1_000).toFixed(2)}K`;
+  return `$${n.toFixed(2)}`;
 }
 
-function formatQty(q: number): string {
-  if (q >= 1000) return q.toLocaleString("en-US", { maximumFractionDigits: 1 });
-  if (q >= 1) return q.toFixed(3);
-  return q.toFixed(4);
-}
-
-function computeMA(candles: Candle[], period: number): (number | null)[] {
-  return candles.map((_, idx) => {
-    if (idx + 1 < period) return null;
-    let sum = 0;
-    for (let j = idx - period + 1; j <= idx; j++) {
-      sum += candles[j].close;
-    }
-    return sum / period;
-  });
+function formatSignedPrice(
+  diff: number,
+  formatPrice: (p: number) => string,
+): string {
+  if (Math.abs(diff) < 1e-12) return "$0.00";
+  const sign = diff > 0 ? "+" : "-";
+  return `${sign}$${formatPrice(Math.abs(diff))}`;
 }
 
 export default function CoinDetailView({
@@ -115,14 +92,10 @@ export default function CoinDetailView({
   onBack,
   onSelectCoin,
 }: CoinDetailViewProps) {
-  const [timeframe, setTimeframe] = useState<Timeframe>("15m");
-  const [candles, setCandles] = useState<Candle[]>([]);
+  const [range, setRange] = useState<ChartRange>("live");
+  const [historyPoints, setHistoryPoints] = useState<PricePoint[]>([]);
   const [ticker24h, setTicker24h] = useState<Ticker24h | null>(null);
-  const [asks, setAsks] = useState<DepthLevel[]>([]);
-  const [bids, setBids] = useState<DepthLevel[]>([]);
-  const [trades, setTrades] = useState<TradeItem[]>([]);
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
-  const [pairSearch, setPairSearch] = useState("");
 
   const symbol = `${coin.coin.toUpperCase()}USDT`;
 
@@ -134,35 +107,28 @@ export default function CoinDetailView({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [onBack]);
 
-  // Fetch Binance klines + 24h ticker when coin or timeframe changes
+  // Fetch 24h summary + historical points when range !== "live"
   useEffect(() => {
     let active = true;
 
-    const loadMarket = async () => {
+    const load = async () => {
       try {
-        const [klinesRes, tickerRes] = await Promise.all([
-          fetch(
-            `https://api.binance.com/api/v3/klines?symbol=${symbol}&interval=${timeframe}&limit=80`,
-          ),
-          fetch(
-            `https://api.binance.com/api/v3/ticker/24hr?symbol=${symbol}`,
-          ),
+        const tickerPromise = fetch(
+          `https://api.binance.com/api/v3/ticker/24hr?symbol=${symbol}`,
+        );
+        const klinesPromise =
+          range !== "live"
+            ? fetch(
+                `https://api.binance.com/api/v3/klines?symbol=${symbol}&interval=${range}&limit=60`,
+              )
+            : Promise.resolve(null);
+
+        const [tickerRes, klinesRes] = await Promise.all([
+          tickerPromise,
+          klinesPromise,
         ]);
 
         if (!active) return;
-
-        if (klinesRes.ok) {
-          const raw = (await klinesRes.json()) as unknown[][];
-          const parsed: Candle[] = raw.map((k) => ({
-            time: Number(k[0]),
-            open: Number(k[1]),
-            high: Number(k[2]),
-            low: Number(k[3]),
-            close: Number(k[4]),
-            volume: Number(k[5]),
-          }));
-          setCandles(parsed);
-        }
 
         if (tickerRes.ok) {
           const t = (await tickerRes.json()) as Record<string, string>;
@@ -171,819 +137,463 @@ export default function CoinDetailView({
             priceChangePercent: Number(t.priceChangePercent),
             highPrice: Number(t.highPrice),
             lowPrice: Number(t.lowPrice),
-            volume: Number(t.volume),
             quoteVolume: Number(t.quoteVolume),
           });
         }
-      } catch {
-        // Fallback silently to WebSocket session metrics if REST is blocked
-      }
-    };
 
-    loadMarket();
-    const timer = setInterval(loadMarket, 15000);
-    return () => {
-      active = false;
-      clearInterval(timer);
-    };
-  }, [symbol, timeframe]);
-
-  // Poll Binance Order Book & Recent Market Trades every 2 seconds
-  useEffect(() => {
-    let active = true;
-
-    const loadBookAndTrades = async () => {
-      try {
-        const [depthRes, tradesRes] = await Promise.all([
-          fetch(
-            `https://api.binance.com/api/v3/depth?symbol=${symbol}&limit=12`,
-          ),
-          fetch(
-            `https://api.binance.com/api/v3/trades?symbol=${symbol}&limit=16`,
-          ),
-        ]);
-
-        if (!active) return;
-
-        if (depthRes.ok) {
-          const d = (await depthRes.json()) as {
-            asks: [string, string][];
-            bids: [string, string][];
-          };
-          const parsedAsks: DepthLevel[] = d.asks
-            .slice(0, 11)
-            .map(([p, q]) => {
-              const price = Number(p);
-              const qty = Number(q);
-              return { price, qty, total: price * qty };
-            })
-            .reverse();
-          const parsedBids: DepthLevel[] = d.bids.slice(0, 11).map(([p, q]) => {
-            const price = Number(p);
-            const qty = Number(q);
-            return { price, qty, total: price * qty };
-          });
-          setAsks(parsedAsks);
-          setBids(parsedBids);
-        }
-
-        if (tradesRes.ok) {
-          const rawTrades = (await tradesRes.json()) as {
-            id: number;
-            price: string;
-            qty: string;
-            time: number;
-            isBuyerMaker: boolean;
-          }[];
-          setTrades(
-            rawTrades
-              .map((t) => ({
-                id: t.id,
-                price: Number(t.price),
-                qty: Number(t.qty),
-                time: t.time,
-                isBuyerMaker: t.isBuyerMaker,
-              }))
-              .reverse(),
+        if (klinesRes && klinesRes.ok) {
+          const raw = (await klinesRes.json()) as unknown[][];
+          setHistoryPoints(
+            raw.map((k) => ({
+              time: Number(k[0]),
+              price: Number(k[4]),
+            })),
           );
         }
       } catch {
-        // Ignore transient network errors
+        // Keep live WebSocket data if REST fails
       }
     };
 
-    loadBookAndTrades();
-    const timer = setInterval(loadBookAndTrades, 2000);
+    load();
+    const timer = setInterval(load, 15000);
     return () => {
       active = false;
       clearInterval(timer);
     };
-  }, [symbol]);
+  }, [symbol, range]);
 
-  // Merge live WebSocket price into the latest candle
-  const liveCandles = useMemo(() => {
-    if (candles.length === 0) return [];
-    const copy = [...candles];
-    const last = { ...copy[copy.length - 1] };
-    last.close = coin.price;
-    last.high = Math.max(last.high, coin.price);
-    last.low = Math.min(last.low, coin.price);
-    copy[copy.length - 1] = last;
+  // Build active chart points: Live uses real-time 2s WebSocket ticks; historical ranges append live price at the tip
+  const points = useMemo(() => {
+    if (range === "live") {
+      return coin.series;
+    }
+    if (historyPoints.length === 0) return coin.series;
+    const copy = [...historyPoints];
+    copy[copy.length - 1] = {
+      ...copy[copy.length - 1],
+      price: coin.price,
+    };
     return copy;
-  }, [candles, coin.price]);
+  }, [range, coin.series, coin.price, historyPoints]);
 
-  const ma7 = useMemo(() => computeMA(liveCandles, 7), [liveCandles]);
-  const ma25 = useMemo(() => computeMA(liveCandles, 25), [liveCandles]);
-  const ma99 = useMemo(() => computeMA(liveCandles, 99), [liveCandles]);
+  const activeDeltaPct = ticker24h ? ticker24h.priceChangePercent : coin.deltaPct;
+  const isUp = activeDeltaPct > 0.0001;
+  const isDown = activeDeltaPct < -0.0001;
 
-  const filteredPairs = useMemo(() => {
-    const q = pairSearch.trim().toLowerCase();
-    return allCoins.filter((c) => (q ? c.coin.toLowerCase().includes(q) : true));
-  }, [allCoins, pairSearch]);
+  const strokeColor = isUp
+    ? "var(--color-up)"
+    : isDown
+      ? "var(--color-down)"
+      : "var(--color-accent)";
 
-  const chgPct = ticker24h ? ticker24h.priceChangePercent : coin.deltaPct;
-  const isUp = chgPct >= 0;
-  const priceColor =
-    coin.tickDirection === "down"
-      ? "text-[var(--color-down)]"
-      : "text-[var(--color-up)]";
+  const badgeStyle = isUp
+    ? "bg-[var(--color-up-soft)] text-[var(--color-up)]"
+    : isDown
+      ? "bg-[var(--color-down-soft)] text-[var(--color-down)]"
+      : "bg-[var(--color-bg-subtle)] text-[var(--color-text-secondary)]";
 
-  // Chart SVG dimensions
-  const chartW = 820;
-  const chartH = 380;
-  const padL = 8;
-  const padR = 72;
-  const padT = 18;
-  const volH = 68;
-  const priceH = chartH - padT - volH - 28;
-  const plotW = chartW - padL - padR;
+  const arrow =
+    coin.tickDirection === "up"
+      ? "▲"
+      : coin.tickDirection === "down"
+        ? "▼"
+        : "•";
 
-  const minPrice = liveCandles.length
-    ? Math.min(...liveCandles.map((c) => c.low))
-    : coin.low;
-  const maxPrice = liveCandles.length
-    ? Math.max(...liveCandles.map((c) => c.high))
-    : coin.high;
-  const priceSpan = maxPrice - minPrice || minPrice * 0.002 || 1;
+  // SVG chart dimensions
+  const width = 760;
+  const height = 290;
+  const padTop = 20;
+  const padBottom = 28;
+  const padLeft = 10;
+  const padRight = 10;
+  const plotW = width - padLeft - padRight;
+  const plotH = height - padTop - padBottom;
 
-  const maxVol = liveCandles.length
-    ? Math.max(...liveCandles.map((c) => c.volume), 1)
-    : 1;
+  const baseline = points[0]?.price ?? coin.openPrice;
+  const pricesOnly = points.map((p) => p.price);
+  const minVal = Math.min(...pricesOnly, baseline);
+  const maxVal = Math.max(...pricesOnly, baseline);
+  const span = maxVal - minVal || minVal * 0.0005 || 1;
 
-  const toX = (i: number) =>
-    liveCandles.length <= 1
-      ? padL + plotW / 2
-      : padL + ((i + 0.5) / liveCandles.length) * plotW;
+  const toX = (idx: number) =>
+    points.length <= 1
+      ? padLeft + plotW / 2
+      : padLeft + (idx / (points.length - 1)) * plotW;
+  const toY = (val: number) =>
+    padTop + plotH - ((val - minVal) / span) * plotH;
 
-  const toY = (p: number) =>
-    padT + priceH - ((p - minPrice) / priceSpan) * priceH;
+  const lineCoords = points.map(
+    (p, idx) => `${toX(idx).toFixed(1)},${toY(p.price).toFixed(1)}`,
+  );
+  const areaPath =
+    points.length >= 2
+      ? `M ${toX(0).toFixed(1)},${(padTop + plotH).toFixed(1)} L ${lineCoords.join(" L ")} L ${toX(points.length - 1).toFixed(1)},${(padTop + plotH).toFixed(1)} Z`
+      : "";
 
   const activeIdx =
-    hoverIdx !== null && hoverIdx >= 0 && hoverIdx < liveCandles.length
+    hoverIdx !== null && hoverIdx >= 0 && hoverIdx < points.length
       ? hoverIdx
-      : liveCandles.length - 1;
-  const activeCandle = liveCandles[activeIdx] ?? null;
-
-  const maxBookTotal = Math.max(
-    ...asks.map((a) => a.total),
-    ...bids.map((b) => b.total),
-    1,
-  );
-
-  const buildMAPath = (arr: (number | null)[]) => {
-    const pts: string[] = [];
-    arr.forEach((v, i) => {
-      if (v !== null) {
-        pts.push(`${pts.length === 0 ? "M" : "L"}${toX(i).toFixed(1)},${toY(v).toFixed(1)}`);
-      }
-    });
-    return pts.join(" ");
+      : points.length - 1;
+  const activePoint = points[activeIdx] ?? {
+    price: coin.price,
+    time: 0,
   };
 
+  const high24 = ticker24h ? ticker24h.highPrice : coin.high;
+  const low24 = ticker24h ? ticker24h.lowPrice : coin.low;
+  const rangePct =
+    high24 > low24
+      ? Math.max(0, Math.min(100, ((coin.price - low24) / (high24 - low24)) * 100))
+      : 50;
+
+  const recentTicks = [...coin.series].reverse().slice(0, 8);
+
   return (
-    <div className="mt-4 space-y-2">
-      {/* Top Binance-style Ticker Header */}
-      <section className="surface-card flex flex-wrap items-center justify-between gap-4 rounded-xl px-4 py-3">
-        <div className="flex flex-wrap items-center gap-4">
-          <button
-            type="button"
-            onClick={onBack}
-            className="control-btn inline-flex min-h-[34px] items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium"
+    <div className="mt-5 space-y-5">
+      {/* Back + Pair Switcher */}
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <button
+          type="button"
+          onClick={onBack}
+          className="control-btn inline-flex min-h-[38px] items-center gap-2 self-start rounded-lg px-3.5 text-xs font-medium"
+        >
+          <svg
+            width="14"
+            height="14"
+            viewBox="0 0 16 16"
+            fill="none"
+            aria-hidden="true"
           >
-            <svg
-              width="13"
-              height="13"
-              viewBox="0 0 16 16"
-              fill="none"
-              aria-hidden="true"
-            >
-              <path
-                d="M10 3.5L5.5 8L10 12.5"
-                stroke="currentColor"
-                strokeWidth="1.6"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              />
-            </svg>
-            <span>{categoryTitle}</span>
-          </button>
+            <path
+              d="M10 3.5L5.5 8L10 12.5"
+              stroke="currentColor"
+              strokeWidth="1.6"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+          </svg>
+          <span>All {categoryTitle}</span>
+        </button>
 
-          <div className="flex items-baseline gap-1.5">
-            <h2 className="text-lg font-bold uppercase tracking-tight text-[var(--color-text-primary)]">
-              {coin.coin}/USDT
-            </h2>
-            <span className="rounded bg-[var(--color-bg-subtle)] px-1.5 py-0.5 text-[11px] font-medium text-[var(--color-text-muted)]">
-              Spot
-            </span>
-          </div>
-
-          <div className="flex items-baseline gap-2">
-            <span
-              className={`font-mono text-xl font-bold tabular-nums ${priceColor}`}
-            >
-              {formatPrice(coin.price)}
-            </span>
-            <span className="font-mono text-xs tabular-nums text-[var(--color-text-muted)]">
-              ${formatPrice(coin.price)}
-            </span>
-          </div>
+        <div
+          role="navigation"
+          aria-label="Switch pair"
+          className="flex items-center gap-1.5 overflow-x-auto pb-1"
+        >
+          {allCoins.map((item) => {
+            const active = item.coin === coin.coin;
+            return (
+              <button
+                key={item.coin}
+                type="button"
+                aria-current={active ? "true" : undefined}
+                onClick={() => {
+                  setHoverIdx(null);
+                  onSelectCoin(item.coin);
+                }}
+                className={`min-h-[34px] whitespace-nowrap rounded-lg border px-3 text-xs font-semibold uppercase tracking-wide transition-colors ${
+                  active
+                    ? "border-[var(--color-accent)] bg-[var(--color-accent-soft)] text-[var(--color-accent)]"
+                    : "border-[var(--color-border-subtle)] bg-[var(--color-bg-surface)] text-[var(--color-text-secondary)] hover:border-[var(--color-border-strong)] hover:text-[var(--color-text-primary)]"
+                }`}
+              >
+                {item.coin}
+              </button>
+            );
+          })}
         </div>
+      </div>
 
-        <dl className="flex flex-wrap items-center gap-5 text-xs">
+      {/* Main Live Chart Card */}
+      <section className="surface-card rounded-2xl p-5 sm:p-6">
+        <div className="flex flex-col gap-4 border-b border-[var(--color-border-subtle)] pb-5 sm:flex-row sm:items-end sm:justify-between">
           <div>
-            <dt className="text-[11px] text-[var(--color-text-muted)]">
-              24h Chg
-            </dt>
-            <dd
-              className={`font-mono font-medium tabular-nums ${
-                isUp ? "text-[var(--color-up)]" : "text-[var(--color-down)]"
-              }`}
-            >
-              {ticker24h
-                ? `${ticker24h.priceChange >= 0 ? "+" : ""}${formatPrice(Math.abs(ticker24h.priceChange))} ${chgPct >= 0 ? "+" : ""}${chgPct.toFixed(2)}%`
-                : formatDeltaPct(coin.deltaPct)}
-            </dd>
-          </div>
-          <div>
-            <dt className="text-[11px] text-[var(--color-text-muted)]">
-              24h High
-            </dt>
-            <dd className="font-mono font-medium tabular-nums text-[var(--color-text-primary)]">
-              {formatPrice(ticker24h ? ticker24h.highPrice : coin.high)}
-            </dd>
-          </div>
-          <div>
-            <dt className="text-[11px] text-[var(--color-text-muted)]">
-              24h Low
-            </dt>
-            <dd className="font-mono font-medium tabular-nums text-[var(--color-text-primary)]">
-              {formatPrice(ticker24h ? ticker24h.lowPrice : coin.low)}
-            </dd>
-          </div>
-          <div>
-            <dt className="text-[11px] text-[var(--color-text-muted)]">
-              24h Vol ({coin.coin.toUpperCase()})
-            </dt>
-            <dd className="font-mono font-medium tabular-nums text-[var(--color-text-primary)]">
-              {ticker24h ? formatCompact(ticker24h.volume) : "—"}
-            </dd>
-          </div>
-          <div>
-            <dt className="text-[11px] text-[var(--color-text-muted)]">
-              24h Vol (USDT)
-            </dt>
-            <dd className="font-mono font-medium tabular-nums text-[var(--color-text-primary)]">
-              {ticker24h ? formatCompact(ticker24h.quoteVolume) : "—"}
-            </dd>
-          </div>
-        </dl>
-      </section>
-
-      {/* 3-Column Trading Terminal Grid */}
-      <div className="grid grid-cols-1 gap-2 xl:grid-cols-[260px_1fr_285px]">
-        {/* LEFT: Order Book */}
-        <section className="surface-card flex flex-col rounded-xl p-3">
-          <div className="flex items-center justify-between border-b border-[var(--color-border-subtle)] pb-2">
-            <h3 className="text-xs font-semibold text-[var(--color-text-primary)]">
-              Order Book
-            </h3>
-            <span className="text-[11px] text-[var(--color-text-muted)]">
-              Live Depth
-            </span>
-          </div>
-
-          <div className="mt-2 grid grid-cols-3 text-[11px] text-[var(--color-text-muted)]">
-            <span>Price(USDT)</span>
-            <span className="text-right">Amount</span>
-            <span className="text-right">Total</span>
-          </div>
-
-          {/* Asks (Sells) */}
-          <div className="mt-1.5 space-y-0.5 font-mono text-[11px] tabular-nums">
-            {asks.length === 0 ? (
-              <p className="py-6 text-center text-[var(--color-text-muted)]">
-                Loading book…
-              </p>
-            ) : (
-              asks.map((lvl, idx) => {
-                const pct = Math.min(100, (lvl.total / maxBookTotal) * 100);
-                return (
-                  <div
-                    key={`ask-${idx}`}
-                    className="relative grid grid-cols-3 items-center px-1 py-0.5"
-                  >
-                    <div
-                      aria-hidden="true"
-                      className="pointer-events-none absolute inset-y-0 right-0 bg-[var(--color-down-soft)]"
-                      style={{ width: `${pct}%` }}
-                    />
-                    <span className="relative text-[var(--color-down)]">
-                      {formatPrice(lvl.price)}
-                    </span>
-                    <span className="relative text-right text-[var(--color-text-secondary)]">
-                      {formatQty(lvl.qty)}
-                    </span>
-                    <span className="relative text-right text-[var(--color-text-muted)]">
-                      {formatCompact(lvl.total)}
-                    </span>
-                  </div>
-                );
-              })
-            )}
-          </div>
-
-          {/* Mid Price Spread */}
-          <div className="my-2 flex items-center justify-between border-y border-[var(--color-border-subtle)] py-1.5">
-            <span
-              className={`font-mono text-base font-bold tabular-nums ${priceColor}`}
-            >
-              {formatPrice(coin.price)}{" "}
-              <span aria-hidden="true" className="text-xs">
-                {coin.tickDirection === "down" ? "↓" : "↑"}
+            <div className="flex items-center gap-2">
+              <h2 className="text-xl font-semibold uppercase tracking-wide text-[var(--color-text-primary)] sm:text-2xl">
+                {coin.coin}
+              </h2>
+              <span className="text-sm text-[var(--color-text-muted)]">
+                / USDT
               </span>
-            </span>
-            <span className="font-mono text-[11px] tabular-nums text-[var(--color-text-muted)]">
-              ${formatPrice(coin.price)}
-            </span>
-          </div>
-
-          {/* Bids (Buys) */}
-          <div className="space-y-0.5 font-mono text-[11px] tabular-nums">
-            {bids.map((lvl, idx) => {
-              const pct = Math.min(100, (lvl.total / maxBookTotal) * 100);
-              return (
-                <div
-                  key={`bid-${idx}`}
-                  className="relative grid grid-cols-3 items-center px-1 py-0.5"
-                >
-                  <div
+              {range === "live" && (
+                <span className="inline-flex items-center gap-1.5 rounded-full bg-[var(--color-up-soft)] px-2 py-0.5 text-[11px] font-medium text-[var(--color-up)]">
+                  <span
                     aria-hidden="true"
-                    className="pointer-events-none absolute inset-y-0 right-0 bg-[var(--color-up-soft)]"
-                    style={{ width: `${pct}%` }}
+                    className="h-1.5 w-1.5 rounded-full bg-[var(--color-up)]"
                   />
-                  <span className="relative text-[var(--color-up)]">
-                    {formatPrice(lvl.price)}
-                  </span>
-                  <span className="relative text-right text-[var(--color-text-secondary)]">
-                    {formatQty(lvl.qty)}
-                  </span>
-                  <span className="relative text-right text-[var(--color-text-muted)]">
-                    {formatCompact(lvl.total)}
-                  </span>
-                </div>
-              );
-            })}
-          </div>
-        </section>
+                  Live
+                </span>
+              )}
+            </div>
 
-        {/* CENTER: Big Candlestick + Volume + MA Chart */}
-        <section className="surface-card flex flex-col rounded-xl p-3 sm:p-4">
-          {/* Timeframe Bar */}
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--color-border-subtle)] pb-2.5">
-            <div className="flex flex-wrap items-center gap-1">
-              <span className="mr-1 text-xs text-[var(--color-text-muted)]">
-                Time
+            <div className="mt-2 flex flex-wrap items-baseline gap-3">
+              <p className="font-mono text-3xl font-semibold tracking-tight tabular-nums text-[var(--color-text-primary)] sm:text-4xl">
+                ${formatPrice(activePoint.price)}
+              </p>
+              <span
+                className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 font-mono text-xs font-medium tabular-nums ${badgeStyle}`}
+              >
+                <span aria-hidden="true">{arrow}</span>
+                <span>
+                  {activeDeltaPct >= 0 ? "+" : ""}
+                  {activeDeltaPct.toFixed(2)}%
+                </span>
+                <span className="opacity-75">
+                  {ticker24h ? "24h" : "session"}
+                </span>
               </span>
-              {TIMEFRAMES.map((tf) => {
-                const active = tf === timeframe;
+            </div>
+          </div>
+
+          <div className="flex flex-col items-start gap-2 sm:items-end">
+            <div
+              role="group"
+              aria-label="Chart timeframe"
+              className="inline-flex rounded-lg border border-[var(--color-border-subtle)] bg-[var(--color-bg-canvas)] p-0.5"
+            >
+              {CHART_RANGES.map((item) => {
+                const active = item.id === range;
                 return (
                   <button
-                    key={tf}
+                    key={item.id}
                     type="button"
                     aria-pressed={active}
                     onClick={() => {
                       setHoverIdx(null);
-                      setTimeframe(tf);
+                      setRange(item.id);
                     }}
-                    className={`rounded px-2 py-1 text-xs font-medium transition-colors ${
+                    className={`min-h-[32px] rounded-md px-2.5 text-xs font-medium transition-colors ${
                       active
                         ? "bg-[var(--color-bg-subtle)] text-[var(--color-text-primary)]"
                         : "text-[var(--color-text-muted)] hover:text-[var(--color-text-primary)]"
                     }`}
                   >
-                    {tf}
+                    {item.label}
                   </button>
                 );
               })}
             </div>
-
-            <div className="flex items-center gap-3 font-mono text-[11px] tabular-nums">
-              <span className="text-[#f0b90b]">
-                MA(7){" "}
-                {ma7[activeIdx] !== null && ma7[activeIdx] !== undefined
-                  ? formatPrice(ma7[activeIdx]!)
-                  : "—"}
+            <p className="font-mono text-xs tabular-nums text-[var(--color-text-muted)]">
+              {hoverIdx !== null ? "Point at " : "Updated "}
+              <span className="text-[var(--color-text-secondary)]">
+                {activePoint.time > 0 ? formatTime(activePoint.time) : "—"}
               </span>
-              <span className="text-[#e84393]">
-                MA(25){" "}
-                {ma25[activeIdx] !== null && ma25[activeIdx] !== undefined
-                  ? formatPrice(ma25[activeIdx]!)
-                  : "—"}
-              </span>
-              <span className="text-[#a855f7]">
-                MA(99){" "}
-                {ma99[activeIdx] !== null && ma99[activeIdx] !== undefined
-                  ? formatPrice(ma99[activeIdx]!)
-                  : "—"}
-              </span>
-            </div>
+            </p>
           </div>
-
-          {/* OHLC Readout Strip */}
-          {activeCandle && (
-            <div className="mt-2 flex flex-wrap items-center gap-3 font-mono text-[11px] tabular-nums text-[var(--color-text-muted)]">
-              <span>{formatDateLabel(activeCandle.time, timeframe)}</span>
-              <span>
-                O{" "}
-                <span className="text-[var(--color-text-primary)]">
-                  {formatPrice(activeCandle.open)}
-                </span>
-              </span>
-              <span>
-                H{" "}
-                <span className="text-[var(--color-up)]">
-                  {formatPrice(activeCandle.high)}
-                </span>
-              </span>
-              <span>
-                L{" "}
-                <span className="text-[var(--color-down)]">
-                  {formatPrice(activeCandle.low)}
-                </span>
-              </span>
-              <span>
-                C{" "}
-                <span className="text-[var(--color-text-primary)]">
-                  {formatPrice(activeCandle.close)}
-                </span>
-              </span>
-              <span>
-                Vol{" "}
-                <span className="text-[var(--color-accent)]">
-                  {formatCompact(activeCandle.volume)}
-                </span>
-              </span>
-            </div>
-          )}
-
-          {/* Candlestick & Volume SVG */}
-          <div className="mt-2 flex-1">
-            {liveCandles.length === 0 ? (
-              <div className="flex h-[380px] items-center justify-center text-xs text-[var(--color-text-muted)]">
-                Loading {symbol} candlesticks…
-              </div>
-            ) : (
-              <svg
-                viewBox={`0 0 ${chartW} ${chartH}`}
-                className="h-[360px] w-full select-none sm:h-[420px]"
-                role="img"
-                aria-label={`${symbol} candlestick chart`}
-                onMouseLeave={() => setHoverIdx(null)}
-                onMouseMove={(e) => {
-                  const rect = e.currentTarget.getBoundingClientRect();
-                  const relX = ((e.clientX - rect.left) / rect.width) * chartW;
-                  const idx = Math.floor(
-                    ((relX - padL) / plotW) * liveCandles.length,
-                  );
-                  if (idx >= 0 && idx < liveCandles.length) {
-                    setHoverIdx(idx);
-                  }
-                }}
-              >
-                {/* Price Grid + Right Axis Labels */}
-                {[0, 0.25, 0.5, 0.75, 1].map((t) => {
-                  const y = padT + t * priceH;
-                  const labelPrice = maxPrice - t * priceSpan;
-                  return (
-                    <g key={t}>
-                      <line
-                        x1={padL}
-                        y1={y}
-                        x2={padL + plotW}
-                        y2={y}
-                        stroke="oklch(1 0 0 / 0.06)"
-                        strokeWidth="1"
-                      />
-                      <text
-                        x={padL + plotW + 6}
-                        y={y + 4}
-                        fill="oklch(0.57 0.012 255)"
-                        fontSize="10"
-                        fontFamily="var(--font-mono), monospace"
-                      >
-                        {formatPrice(labelPrice)}
-                      </text>
-                    </g>
-                  );
-                })}
-
-                {/* Candles + Volume Bars */}
-                {liveCandles.map((c, idx) => {
-                  const x = toX(idx);
-                  const stepW = plotW / liveCandles.length;
-                  const candleW = Math.max(2, stepW * 0.62);
-                  const up = c.close >= c.open;
-                  const color = up ? "var(--color-up)" : "var(--color-down)";
-
-                  const yHigh = toY(c.high);
-                  const yLow = toY(c.low);
-                  const yOpen = toY(c.open);
-                  const yClose = toY(c.close);
-                  const bodyTop = Math.min(yOpen, yClose);
-                  const bodyH = Math.max(1.5, Math.abs(yClose - yOpen));
-
-                  const volTop = padT + priceH + 14;
-                  const barH = Math.max(1, (c.volume / maxVol) * volH);
-                  const barY = volTop + volH - barH;
-
-                  return (
-                    <g key={c.time}>
-                      <line
-                        x1={x}
-                        y1={yHigh}
-                        x2={x}
-                        y2={yLow}
-                        stroke={color}
-                        strokeWidth="1.2"
-                      />
-                      <rect
-                        x={x - candleW / 2}
-                        y={bodyTop}
-                        width={candleW}
-                        height={bodyH}
-                        fill={color}
-                        rx="0.5"
-                      />
-                      <rect
-                        x={x - candleW / 2}
-                        y={barY}
-                        width={candleW}
-                        height={barH}
-                        fill={color}
-                        opacity="0.45"
-                      />
-                    </g>
-                  );
-                })}
-
-                {/* Moving Averages */}
-                <path
-                  d={buildMAPath(ma99)}
-                  fill="none"
-                  stroke="#a855f7"
-                  strokeWidth="1.2"
-                  opacity="0.85"
-                />
-                <path
-                  d={buildMAPath(ma25)}
-                  fill="none"
-                  stroke="#e84393"
-                  strokeWidth="1.2"
-                  opacity="0.85"
-                />
-                <path
-                  d={buildMAPath(ma7)}
-                  fill="none"
-                  stroke="#f0b90b"
-                  strokeWidth="1.2"
-                  opacity="0.9"
-                />
-
-                {/* Current Price Horizontal Line + Axis Pill */}
-                <line
-                  x1={padL}
-                  y1={toY(coin.price)}
-                  x2={padL + plotW}
-                  y2={toY(coin.price)}
-                  stroke={isUp ? "var(--color-up)" : "var(--color-down)"}
-                  strokeWidth="1"
-                  strokeDasharray="3 3"
-                  opacity="0.7"
-                />
-                <rect
-                  x={padL + plotW + 2}
-                  y={toY(coin.price) - 9}
-                  width={padR - 4}
-                  height={18}
-                  rx="3"
-                  fill={isUp ? "var(--color-up)" : "var(--color-down)"}
-                />
-                <text
-                  x={padL + plotW + 6}
-                  y={toY(coin.price) + 3.5}
-                  fill="#0b0e11"
-                  fontSize="10"
-                  fontWeight="700"
-                  fontFamily="var(--font-mono), monospace"
-                >
-                  {formatPrice(coin.price)}
-                </text>
-
-                {/* Crosshair */}
-                {hoverIdx !== null && activeCandle && (
-                  <g>
-                    <line
-                      x1={toX(hoverIdx)}
-                      y1={padT}
-                      x2={toX(hoverIdx)}
-                      y2={padT + priceH + volH + 14}
-                      stroke="oklch(1 0 0 / 0.25)"
-                      strokeWidth="1"
-                      strokeDasharray="3 3"
-                    />
-                    <line
-                      x1={padL}
-                      y1={toY(activeCandle.close)}
-                      x2={padL + plotW}
-                      y2={toY(activeCandle.close)}
-                      stroke="oklch(1 0 0 / 0.25)"
-                      strokeWidth="1"
-                      strokeDasharray="3 3"
-                    />
-                  </g>
-                )}
-
-                {/* Bottom Time Axis Labels */}
-                {[0, 0.25, 0.5, 0.75, 0.99].map((t) => {
-                  const idx = Math.min(
-                    liveCandles.length - 1,
-                    Math.floor(t * liveCandles.length),
-                  );
-                  const c = liveCandles[idx];
-                  if (!c) return null;
-                  return (
-                    <text
-                      key={t}
-                      x={toX(idx)}
-                      y={chartH - 4}
-                      textAnchor="middle"
-                      fill="oklch(0.57 0.012 255)"
-                      fontSize="10"
-                      fontFamily="var(--font-mono), monospace"
-                    >
-                      {formatDateLabel(c.time, timeframe)}
-                    </text>
-                  );
-                })}
-              </svg>
-            )}
-          </div>
-        </section>
-
-        {/* RIGHT: Pairs Watchlist + Live Market Trades */}
-        <div className="flex flex-col gap-2">
-          {/* Pairs Watchlist */}
-          <section className="surface-card flex flex-col rounded-xl p-3">
-            <div className="relative">
-              <label htmlFor="terminal-pair-search" className="sr-only">
-                Search pairs
-              </label>
-              <input
-                id="terminal-pair-search"
-                type="search"
-                value={pairSearch}
-                onChange={(e) => setPairSearch(e.target.value)}
-                placeholder="Search pair…"
-                className="min-h-[34px] w-full rounded-lg border border-[var(--color-border-subtle)] bg-[var(--color-bg-canvas)] px-3 text-base text-[var(--color-text-primary)] placeholder:text-[var(--color-text-muted)] sm:text-xs"
-              />
-            </div>
-
-            <div className="mt-2 grid grid-cols-3 text-[11px] text-[var(--color-text-muted)]">
-              <span>Pair</span>
-              <span className="text-right">Last Price</span>
-              <span className="text-right">Session</span>
-            </div>
-
-            <div className="mt-1 max-h-[210px] space-y-0.5 overflow-y-auto pr-0.5 font-mono text-xs tabular-nums">
-              {filteredPairs.map((item) => {
-                const selected = item.coin === coin.coin;
-                const up = item.deltaPct >= 0;
-                return (
-                  <button
-                    key={item.coin}
-                    type="button"
-                    onClick={() => {
-                      setHoverIdx(null);
-                      onSelectCoin(item.coin);
-                    }}
-                    className={`grid w-full grid-cols-3 items-center rounded px-1.5 py-1 text-left transition-colors ${
-                      selected
-                        ? "bg-[var(--color-bg-subtle)] text-[var(--color-text-primary)]"
-                        : "text-[var(--color-text-secondary)] hover:bg-[var(--color-bg-surface-hover)]"
-                    }`}
-                  >
-                    <span className="font-sans text-xs font-semibold uppercase">
-                      {item.coin}
-                      <span className="text-[10px] font-normal text-[var(--color-text-muted)]">
-                        /USDT
-                      </span>
-                    </span>
-                    <span className="text-right text-[11px]">
-                      {formatPrice(item.price)}
-                    </span>
-                    <span
-                      className={`text-right text-[11px] ${
-                        up
-                          ? "text-[var(--color-up)]"
-                          : "text-[var(--color-down)]"
-                      }`}
-                    >
-                      {formatDeltaPct(item.deltaPct)}
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
-          </section>
-
-          {/* Market Trades */}
-          <section className="surface-card flex flex-1 flex-col rounded-xl p-3">
-            <h3 className="border-b border-[var(--color-border-subtle)] pb-2 text-xs font-semibold text-[var(--color-text-primary)]">
-              Market Trades
-            </h3>
-
-            <div className="mt-2 grid grid-cols-3 text-[11px] text-[var(--color-text-muted)]">
-              <span>Price(USDT)</span>
-              <span className="text-right">Amount</span>
-              <span className="text-right">Time</span>
-            </div>
-
-            <div className="mt-1 max-h-[220px] space-y-0.5 overflow-y-auto font-mono text-[11px] tabular-nums">
-              {trades.length === 0 ? (
-                <p className="py-6 text-center text-[var(--color-text-muted)]">
-                  Loading trades…
-                </p>
-              ) : (
-                trades.map((t) => (
-                  <div
-                    key={t.id}
-                    className="grid grid-cols-3 items-center px-1 py-0.5"
-                  >
-                    <span
-                      className={
-                        t.isBuyerMaker
-                          ? "text-[var(--color-down)]"
-                          : "text-[var(--color-up)]"
-                      }
-                    >
-                      {formatPrice(t.price)}
-                    </span>
-                    <span className="text-right text-[var(--color-text-secondary)]">
-                      {formatQty(t.qty)}
-                    </span>
-                    <span className="text-right text-[var(--color-text-muted)]">
-                      {formatTime(t.time)}
-                    </span>
-                  </div>
-                ))
-              )}
-            </div>
-          </section>
         </div>
-      </div>
 
-      {/* Bottom Live Ticker Strip */}
-      <section
-        aria-label="Live market ticker"
-        className="surface-card flex items-center gap-4 overflow-x-auto rounded-xl px-4 py-2 font-mono text-xs tabular-nums"
-      >
-        <span className="inline-flex shrink-0 items-center gap-1.5 font-sans text-[11px] font-medium text-[var(--color-up)]">
-          <span
-            aria-hidden="true"
-            className="h-1.5 w-1.5 rounded-full bg-[var(--color-up)]"
-          />
-          Stable connection
-        </span>
-        <div className="flex items-center gap-5">
-          {allCoins.map((c) => (
-            <button
-              key={c.coin}
-              type="button"
-              onClick={() => {
-                setHoverIdx(null);
-                onSelectCoin(c.coin);
-              }}
-              className="inline-flex shrink-0 items-center gap-1.5 text-[11px] hover:underline"
-            >
-              <span className="font-sans font-semibold uppercase text-[var(--color-text-secondary)]">
-                {c.coin}/USDT
-              </span>
-              <span
-                className={
-                  c.deltaPct >= 0
-                    ? "text-[var(--color-up)]"
-                    : "text-[var(--color-down)]"
-                }
-              >
-                {formatDeltaPct(c.deltaPct)}
-              </span>
-              <span className="text-[var(--color-text-primary)]">
-                {formatPrice(c.price)}
-              </span>
-            </button>
-          ))}
+        {/* Clean Interactive Area + Line Chart */}
+        <div className="mt-5">
+          <svg
+            viewBox={`0 0 ${width} ${height}`}
+            className="h-64 w-full select-none sm:h-80"
+            role="img"
+            aria-label={`${coin.coin.toUpperCase()} price chart`}
+            onMouseLeave={() => setHoverIdx(null)}
+            onMouseMove={(e) => {
+              if (points.length < 2) return;
+              const rect = e.currentTarget.getBoundingClientRect();
+              const relX = ((e.clientX - rect.left) / rect.width) * width;
+              const clamped = Math.max(
+                padLeft,
+                Math.min(padLeft + plotW, relX),
+              );
+              const idx = Math.round(
+                ((clamped - padLeft) / plotW) * (points.length - 1),
+              );
+              setHoverIdx(idx);
+            }}
+          >
+            <defs>
+              <linearGradient id="simpleAreaGrad" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stopColor={strokeColor} stopOpacity="0.25" />
+                <stop offset="100%" stopColor={strokeColor} stopOpacity="0" />
+              </linearGradient>
+            </defs>
+
+            {/* Subtle horizontal grid */}
+            {[0, 0.33, 0.66, 1].map((t) => {
+              const y = padTop + t * plotH;
+              return (
+                <line
+                  key={t}
+                  x1={padLeft}
+                  y1={y}
+                  x2={padLeft + plotW}
+                  y2={y}
+                  stroke="oklch(1 0 0 / 0.06)"
+                  strokeWidth="1"
+                />
+              );
+            })}
+
+            {/* Start-of-window dashed reference */}
+            <line
+              x1={padLeft}
+              y1={toY(baseline)}
+              x2={padLeft + plotW}
+              y2={toY(baseline)}
+              stroke="oklch(1 0 0 / 0.18)"
+              strokeWidth="1"
+              strokeDasharray="4 4"
+            />
+
+            {areaPath && <path d={areaPath} fill="url(#simpleAreaGrad)" />}
+            {points.length >= 2 && (
+              <polyline
+                fill="none"
+                stroke={strokeColor}
+                strokeWidth="2.4"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                points={lineCoords.join(" ")}
+              />
+            )}
+
+            {/* Crosshair & Active Point */}
+            <line
+              x1={toX(activeIdx)}
+              y1={padTop}
+              x2={toX(activeIdx)}
+              y2={padTop + plotH}
+              stroke="oklch(1 0 0 / 0.18)"
+              strokeWidth="1"
+              strokeDasharray="3 3"
+            />
+            <circle
+              cx={toX(activeIdx)}
+              cy={toY(activePoint.price)}
+              r="5.5"
+              fill={strokeColor}
+              stroke="var(--color-bg-surface)"
+              strokeWidth="2.5"
+            />
+          </svg>
+
+          <div className="mt-2 flex items-center justify-between text-xs text-[var(--color-text-muted)]">
+            <span className="font-mono tabular-nums">
+              {points[0] ? formatAxisTime(points[0].time, range) : ""}
+            </span>
+            <span className="tabular-nums">
+              {range === "live"
+                ? `${points.length} live ticks (updates every 2s)`
+                : `Binance ${range} candles · live tip`}
+            </span>
+            <span className="font-mono tabular-nums">
+              {points[points.length - 1]
+                ? formatAxisTime(points[points.length - 1].time, range)
+                : ""}
+            </span>
+          </div>
         </div>
       </section>
+
+      {/* Clean 2-Column Summary: Easy-to-Read Stats + Recent Live Ticks */}
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
+        <section className="surface-card rounded-2xl p-5 lg:col-span-2">
+          <h3 className="text-sm font-semibold text-[var(--color-text-primary)]">
+            Market Summary
+          </h3>
+
+          {/* Visual 24h Price Range Bar */}
+          <div className="mt-4 rounded-xl border border-[var(--color-border-subtle)] bg-[var(--color-bg-canvas)] p-4">
+            <div className="flex items-center justify-between text-xs">
+              <span className="text-[var(--color-text-muted)]">
+                24h Low{" "}
+                <span className="font-mono font-medium tabular-nums text-[var(--color-text-primary)]">
+                  ${formatPrice(low24)}
+                </span>
+              </span>
+              <span className="text-[11px] font-medium text-[var(--color-text-secondary)]">
+                24h Price Range
+              </span>
+              <span className="text-[var(--color-text-muted)]">
+                24h High{" "}
+                <span className="font-mono font-medium tabular-nums text-[var(--color-text-primary)]">
+                  ${formatPrice(high24)}
+                </span>
+              </span>
+            </div>
+            <div className="relative mt-2.5 h-2 w-full rounded-full bg-[var(--color-bg-subtle)]">
+              <div
+                className="h-full rounded-full bg-[var(--color-accent)]"
+                style={{ width: `${rangePct}%` }}
+              />
+            </div>
+          </div>
+
+          <dl className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-4">
+            <div className="rounded-xl border border-[var(--color-border-subtle)] bg-[var(--color-bg-canvas)] p-3.5">
+              <dt className="text-xs text-[var(--color-text-muted)]">
+                24h Volume
+              </dt>
+              <dd className="mt-1 font-mono text-sm font-semibold tabular-nums text-[var(--color-text-primary)]">
+                {ticker24h ? formatCompact(ticker24h.quoteVolume) : "—"}
+              </dd>
+            </div>
+            <div className="rounded-xl border border-[var(--color-border-subtle)] bg-[var(--color-bg-canvas)] p-3.5">
+              <dt className="text-xs text-[var(--color-text-muted)]">
+                Session Open
+              </dt>
+              <dd className="mt-1 font-mono text-sm font-semibold tabular-nums text-[var(--color-text-primary)]">
+                ${formatPrice(coin.openPrice)}
+              </dd>
+            </div>
+            <div className="rounded-xl border border-[var(--color-border-subtle)] bg-[var(--color-bg-canvas)] p-3.5">
+              <dt className="text-xs text-[var(--color-text-muted)]">
+                Session Change
+              </dt>
+              <dd className="mt-1 font-mono text-sm font-semibold tabular-nums text-[var(--color-text-primary)]">
+                {formatDeltaPct(coin.deltaPct)}
+              </dd>
+            </div>
+            <div className="rounded-xl border border-[var(--color-border-subtle)] bg-[var(--color-bg-canvas)] p-3.5">
+              <dt className="text-xs text-[var(--color-text-muted)]">
+                Last Tick
+              </dt>
+              <dd className="mt-1 font-mono text-sm font-semibold tabular-nums text-[var(--color-text-primary)]">
+                {formatSignedPrice(coin.price - coin.prevPrice, formatPrice)}
+              </dd>
+            </div>
+          </dl>
+        </section>
+
+        <section className="surface-card rounded-2xl p-5">
+          <h3 className="text-sm font-semibold text-[var(--color-text-primary)]">
+            Recent Live Ticks
+          </h3>
+          <ul className="mt-3 divide-y divide-[var(--color-border-subtle)] text-xs">
+            {recentTicks.map((pt, idx) => {
+              const prevPt = recentTicks[idx + 1];
+              const diff = prevPt ? pt.price - prevPt.price : 0;
+              const diffTone =
+                diff > 0
+                  ? "text-[var(--color-up)]"
+                  : diff < 0
+                    ? "text-[var(--color-down)]"
+                    : "text-[var(--color-text-muted)]";
+
+              return (
+                <li
+                  key={`${pt.time}-${idx}`}
+                  className="flex items-center justify-between py-2 tabular-nums"
+                >
+                  <span className="font-mono text-[var(--color-text-muted)]">
+                    {formatTime(pt.time)}
+                  </span>
+                  <span className="font-mono font-medium text-[var(--color-text-primary)]">
+                    ${formatPrice(pt.price)}
+                  </span>
+                  <span className={`font-mono ${diffTone}`}>
+                    {prevPt ? formatSignedPrice(diff, formatPrice) : "—"}
+                  </span>
+                </li>
+              );
+            })}
+          </ul>
+        </section>
+      </div>
     </div>
   );
 }
