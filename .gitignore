@@ -36,3 +36,7 @@ yarn-error.log*
 # Misc
 .DS_Store
 *.pem
+
+# Backend runtime & binaries
+backend/data/
+backend/crypto-tracker-backend

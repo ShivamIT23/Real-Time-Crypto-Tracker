@@ -107,7 +107,8 @@ const INITIAL_FEED: FeedState = {
   lastUpdated: null,
 };
 
-const MAX_HISTORY_POINTS = 60;
+const MAX_HISTORY_POINTS = 600;
+const HISTORY_RETENTION_MS = 20 * 60 * 1000;
 
 function formatPrice(price: number): string {
   if (price >= 1000) {
@@ -235,6 +236,40 @@ export default function CryptoDashboard({
         ? "ws://localhost:8080"
         : "wss://real-time-api.shivam-gupta.in");
 
+    const apiBaseUrl = wsBaseUrl.replace(/^ws(s?):\/\//, "http$1://");
+    const groupSlug = endpoint.replace(/^\/ws/, "") || "/main";
+
+    fetch(`${apiBaseUrl}/api/history${groupSlug}`)
+      .then((res) => (res.ok ? res.json() : null))
+      .then(
+        (
+          snapshot: {
+            prices?: Record<string, number>;
+            open?: Record<string, number>;
+            high?: Record<string, number>;
+            low?: Record<string, number>;
+            history?: Record<string, PricePoint[]>;
+          } | null,
+        ) => {
+          if (cancelled || !snapshot || !snapshot.prices) return;
+          setFeed((prev) => {
+            if (Object.keys(prev.prices).length > 0) return prev;
+            return {
+              prices: snapshot.prices ?? {},
+              prevPrices: snapshot.prices ?? {},
+              openPrices: snapshot.open ?? snapshot.prices ?? {},
+              highPrices: snapshot.high ?? snapshot.prices ?? {},
+              lowPrices: snapshot.low ?? snapshot.prices ?? {},
+              history: snapshot.history ?? {},
+              lastUpdated: Date.now(),
+            };
+          });
+        },
+      )
+      .catch(() => {
+        // WebSocket will still populate live prices
+      });
+
     const connect = () => {
       if (cancelled) return;
       const socket = new WebSocket(`${wsBaseUrl}${endpoint}`);
@@ -271,6 +306,7 @@ export default function CryptoDashboard({
             const nextHistory = { ...prev.history };
 
             const now = Date.now();
+            const cutoff = now - HISTORY_RETENTION_MS;
             for (const [coin, price] of Object.entries(incoming)) {
               if (typeof price !== "number" || !Number.isFinite(price)) continue;
               if (nextOpen[coin] === undefined) nextOpen[coin] = price;
@@ -282,7 +318,9 @@ export default function CryptoDashboard({
                 nextLow[coin] === undefined
                   ? price
                   : Math.min(nextLow[coin], price);
-              const series = nextHistory[coin] ?? [];
+              const series = (nextHistory[coin] ?? []).filter(
+                (pt) => pt.time >= cutoff,
+              );
               nextHistory[coin] = [...series, { price, time: now }].slice(
                 -MAX_HISTORY_POINTS,
               );

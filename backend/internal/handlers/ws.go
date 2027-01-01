@@ -25,7 +25,7 @@ var upgrader = websocket.Upgrader{
 	},
 }
 
-func ServeWS(hub *ws.Hub, w http.ResponseWriter, r *http.Request) {
+func ServeWS(hub *ws.Hub, initialPrices map[string]float64, w http.ResponseWriter, r *http.Request) {
 	conn, err := upgrader.Upgrade(w, r, nil)
 	if err != nil {
 		return
@@ -33,10 +33,17 @@ func ServeWS(hub *ws.Hub, w http.ResponseWriter, r *http.Request) {
 
 	client := &ws.Client{
 		Conn: conn,
-		Send: make(chan map[string]float64),
+		Send: make(chan map[string]float64, 8),
 	}
 
 	hub.Register <- client
+
+	if len(initialPrices) > 0 {
+		select {
+		case client.Send <- initialPrices:
+		default:
+		}
+	}
 
 	go writePump(client)
 	go readPump(hub, client)
