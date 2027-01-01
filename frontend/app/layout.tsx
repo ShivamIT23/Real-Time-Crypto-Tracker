@@ -3,6 +3,8 @@ import { Inter, JetBrains_Mono } from "next/font/google";
 import { Toaster } from "sonner";
 import "./globals.css";
 import Navbar from "@/components/Navbar";
+import Footer from "@/components/Footer";
+import { SITE_URL } from "@/lib/markets";
 
 const inter = Inter({
   subsets: ["latin"],
@@ -17,8 +19,20 @@ const jetbrainsMono = JetBrains_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "Real-Time Crypto Tracker",
-  description: "Live cryptocurrency market feed powered by Binance WebSocket streams",
+  metadataBase: new URL(SITE_URL),
+  title: {
+    default: "CryptoTape — Real-Time Crypto Tracker",
+    template: "%s | CryptoTape",
+  },
+  description:
+    "Real-time cryptocurrency spot price tracker powered by Binance WebSocket streams with 20-minute rolling market history.",
+  robots: {
+    index: true,
+    follow: true,
+  },
+  alternates: {
+    canonical: SITE_URL,
+  },
 };
 
 export const viewport: Viewport = {
@@ -45,6 +59,7 @@ export default function RootLayout({
         <main id="main-content" className="min-h-[calc(100dvh-76px)] pb-12">
           {children}
         </main>
+        <Footer />
         <Toaster
           theme="dark"
           position="bottom-right"

@@ -1,10 +1,11 @@
-import CryptoDashboard from "@/components/CryptoDashboard";
+import type { Metadata } from "next";
+import MarketPageShell from "@/components/MarketPageShell";
+import { buildMarketMetadata, getCategory } from "@/lib/markets";
 
-export default function EthTokens() {
-  return (
-    <CryptoDashboard 
-      endpoint="/ws/eth" 
-      title="Ethereum Ecosystem" 
-    />
-  );
+const category = getCategory("eth");
+
+export const metadata: Metadata = buildMarketMetadata(category);
+
+export default function EthPage() {
+  return <MarketPageShell category={category} />;
 }

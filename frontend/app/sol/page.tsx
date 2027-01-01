@@ -1,10 +1,11 @@
-import CryptoDashboard from "@/components/CryptoDashboard";
+import type { Metadata } from "next";
+import MarketPageShell from "@/components/MarketPageShell";
+import { buildMarketMetadata, getCategory } from "@/lib/markets";
 
-export default function SolTokens() {
-  return (
-    <CryptoDashboard 
-      endpoint="/ws/sol" 
-      title="Solana Ecosystem" 
-    />
-  );
+const category = getCategory("sol");
+
+export const metadata: Metadata = buildMarketMetadata(category);
+
+export default function SolPage() {
+  return <MarketPageShell category={category} />;
 }

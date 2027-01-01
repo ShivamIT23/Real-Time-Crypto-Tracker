@@ -8,9 +8,12 @@ import CoinDetailView, {
   type PricePoint,
 } from "./CoinDetailView";
 
+import type { InitialHistoryPayload } from "@/lib/markets";
+
 interface CryptoDashboardProps {
   endpoint: string;
   title: string;
+  initialData?: InitialHistoryPayload | null;
 }
 
 type ConnectionStatus = "connecting" | "connected" | "disconnected";
@@ -208,8 +211,22 @@ function Sparkline({
 export default function CryptoDashboard({
   endpoint,
   title,
+  initialData,
 }: CryptoDashboardProps) {
-  const [feed, setFeed] = useState<FeedState>(INITIAL_FEED);
+  const [feed, setFeed] = useState<FeedState>(() => {
+    if (initialData && initialData.prices) {
+      return {
+        prices: initialData.prices ?? {},
+        prevPrices: initialData.prices ?? {},
+        openPrices: initialData.open ?? initialData.prices ?? {},
+        highPrices: initialData.high ?? initialData.prices ?? {},
+        lowPrices: initialData.low ?? initialData.prices ?? {},
+        history: initialData.history ?? {},
+        lastUpdated: null,
+      };
+    }
+    return INITIAL_FEED;
+  });
   const [status, setStatus] = useState<ConnectionStatus>("connecting");
   const [paused, setPaused] = useState(false);
   const [query, setQuery] = useState("");

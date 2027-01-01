@@ -1,10 +1,11 @@
-import CryptoDashboard from "@/components/CryptoDashboard";
+import type { Metadata } from "next";
+import MarketPageShell from "@/components/MarketPageShell";
+import { buildMarketMetadata, getCategory } from "@/lib/markets";
 
-export default function TrendingTokens() {
-  return (
-    <CryptoDashboard 
-      endpoint="/ws/trending" 
-      title="Trending & AI Assets" 
-    />
-  );
+const category = getCategory("trending");
+
+export const metadata: Metadata = buildMarketMetadata(category);
+
+export default function TrendingPage() {
+  return <MarketPageShell category={category} />;
 }

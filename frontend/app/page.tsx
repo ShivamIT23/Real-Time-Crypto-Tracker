@@ -1,10 +1,11 @@
-import CryptoDashboard from "@/components/CryptoDashboard";
+import type { Metadata } from "next";
+import MarketPageShell from "@/components/MarketPageShell";
+import { buildMarketMetadata, getCategory } from "@/lib/markets";
 
-export default function Home() {
-  return (
-    <CryptoDashboard 
-      endpoint="/ws/main" 
-      title="Core Assets" 
-    />
-  );
+const category = getCategory("main");
+
+export const metadata: Metadata = buildMarketMetadata(category);
+
+export default function HomePage() {
+  return <MarketPageShell category={category} />;
 }
