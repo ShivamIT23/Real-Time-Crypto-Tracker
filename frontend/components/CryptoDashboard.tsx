@@ -3,6 +3,10 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import Select, { type StylesConfig } from "react-select";
 import { toast } from "sonner";
+import CoinDetailView, {
+  type CoinSummary,
+  type PricePoint,
+} from "./CoinDetailView";
 
 interface CryptoDashboardProps {
   endpoint: string;
@@ -89,7 +93,7 @@ interface FeedState {
   openPrices: Record<string, number>;
   highPrices: Record<string, number>;
   lowPrices: Record<string, number>;
-  history: Record<string, number[]>;
+  history: Record<string, PricePoint[]>;
   lastUpdated: number | null;
 }
 
@@ -103,7 +107,7 @@ const INITIAL_FEED: FeedState = {
   lastUpdated: null,
 };
 
-const MAX_HISTORY_POINTS = 24;
+const MAX_HISTORY_POINTS = 60;
 
 function formatPrice(price: number): string {
   if (price >= 1000) {
@@ -141,7 +145,7 @@ function Sparkline({
   points,
   tone,
 }: {
-  points: number[];
+  points: PricePoint[];
   tone: "up" | "down" | "flat";
 }) {
   const colorClass =
@@ -172,11 +176,12 @@ function Sparkline({
     );
   }
 
-  const min = Math.min(...points);
-  const max = Math.max(...points);
+  const values = points.map((p) => p.price);
+  const min = Math.min(...values);
+  const max = Math.max(...values);
   const span = max - min || 1;
-  const coords = points.map((value, idx) => {
-    const x = (idx / (points.length - 1)) * 120;
+  const coords = values.map((value, idx) => {
+    const x = (idx / (values.length - 1)) * 120;
     const y = 28 - ((value - min) / span) * 24;
     return `${x.toFixed(1)},${y.toFixed(1)}`;
   });
@@ -209,6 +214,7 @@ export default function CryptoDashboard({
   const [query, setQuery] = useState("");
   const [sortMode, setSortMode] = useState<SortMode>("default");
   const [viewMode, setViewMode] = useState<ViewMode>("grid");
+  const [selectedCoin, setSelectedCoin] = useState<string | null>(null);
 
   const pausedRef = useRef(paused);
   const wasDisconnectedRef = useRef(false);
@@ -264,6 +270,7 @@ export default function CryptoDashboard({
             const nextLow = { ...prev.lowPrices };
             const nextHistory = { ...prev.history };
 
+            const now = Date.now();
             for (const [coin, price] of Object.entries(incoming)) {
               if (typeof price !== "number" || !Number.isFinite(price)) continue;
               if (nextOpen[coin] === undefined) nextOpen[coin] = price;
@@ -276,7 +283,7 @@ export default function CryptoDashboard({
                   ? price
                   : Math.min(nextLow[coin], price);
               const series = nextHistory[coin] ?? [];
-              nextHistory[coin] = [...series, price].slice(
+              nextHistory[coin] = [...series, { price, time: now }].slice(
                 -MAX_HISTORY_POINTS,
               );
             }
@@ -306,19 +313,19 @@ export default function CryptoDashboard({
     };
   }, [endpoint]);
 
-  const rows = useMemo(() => {
+  const rows = useMemo<CoinSummary[]>(() => {
     const normalizedQuery = query.trim().toLowerCase();
     const entries = Object.entries(feed.prices)
       .filter(([coin]) =>
         normalizedQuery ? coin.toLowerCase().includes(normalizedQuery) : true,
       )
       .map(([coin, price]) => {
-        const prevPrice = feed.prevPrices[coin];
+        const prevPrice = feed.prevPrices[coin] ?? price;
         const openPrice = feed.openPrices[coin] ?? price;
         const deltaPct =
           openPrice > 0 ? ((price - openPrice) / openPrice) * 100 : 0;
         const tickDirection: "up" | "down" | "flat" =
-          prevPrice === undefined || price === prevPrice
+          feed.prevPrices[coin] === undefined || price === prevPrice
             ? "flat"
             : price > prevPrice
               ? "up"
@@ -327,11 +334,13 @@ export default function CryptoDashboard({
         return {
           coin,
           price,
+          prevPrice,
+          openPrice,
           deltaPct,
           tickDirection,
           high: feed.highPrices[coin] ?? price,
           low: feed.lowPrices[coin] ?? price,
-          series: feed.history[coin] ?? [price],
+          series: feed.history[coin] ?? [{ price, time: feed.lastUpdated ?? 0 }],
         };
       });
 
@@ -345,6 +354,36 @@ export default function CryptoDashboard({
 
     return entries;
   }, [feed, query, sortMode]);
+
+  const allCoins = useMemo<CoinSummary[]>(() => {
+    return Object.entries(feed.prices).map(([coin, price]) => {
+      const prevPrice = feed.prevPrices[coin] ?? price;
+      const openPrice = feed.openPrices[coin] ?? price;
+      const deltaPct =
+        openPrice > 0 ? ((price - openPrice) / openPrice) * 100 : 0;
+      const tickDirection: "up" | "down" | "flat" =
+        feed.prevPrices[coin] === undefined || price === prevPrice
+          ? "flat"
+          : price > prevPrice
+            ? "up"
+            : "down";
+      return {
+        coin,
+        price,
+        prevPrice,
+        openPrice,
+        deltaPct,
+        tickDirection,
+        high: feed.highPrices[coin] ?? price,
+        low: feed.lowPrices[coin] ?? price,
+        series: feed.history[coin] ?? [{ price, time: feed.lastUpdated ?? 0 }],
+      };
+    });
+  }, [feed]);
+
+  const activeCoin = selectedCoin
+    ? allCoins.find((c) => c.coin === selectedCoin) ?? null
+    : null;
 
   const totalAssets = Object.keys(feed.prices).length;
 
@@ -440,8 +479,20 @@ export default function CryptoDashboard({
         </div>
       </div>
 
-      {/* Filter, Sort & View Controls */}
-      <div className="mt-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+      {activeCoin ? (
+        <CoinDetailView
+          coin={activeCoin}
+          allCoins={allCoins}
+          categoryTitle={title}
+          formatPrice={formatPrice}
+          formatDeltaPct={formatDeltaPct}
+          onBack={() => setSelectedCoin(null)}
+          onSelectCoin={(coin) => setSelectedCoin(coin)}
+        />
+      ) : (
+        <>
+          {/* Filter, Sort & View Controls */}
+          <div className="mt-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div className="relative w-full sm:max-w-xs">
           <label htmlFor="pair-search" className="sr-only">
             Filter pairs by ticker
@@ -581,11 +632,13 @@ export default function CryptoDashboard({
                     : "•";
 
               return (
-                <article
+                <button
                   key={item.coin}
-                  className="surface-card flex flex-col justify-between gap-4 rounded-2xl p-5"
+                  type="button"
+                  onClick={() => setSelectedCoin(item.coin)}
+                  className="surface-card flex w-full cursor-pointer flex-col justify-between gap-4 rounded-2xl p-5 text-left"
                 >
-                  <div className="flex items-start justify-between gap-3">
+                  <div className="flex w-full items-start justify-between gap-3">
                     <div>
                       <div className="flex items-baseline gap-1.5">
                         <h2 className="text-sm font-semibold uppercase tracking-wide text-[var(--color-text-primary)]">
@@ -610,7 +663,7 @@ export default function CryptoDashboard({
 
                   <Sparkline points={item.series} tone={trendTone} />
 
-                  <div className="flex items-center justify-between border-t border-[var(--color-border-subtle)] pt-3 text-xs text-[var(--color-text-muted)]">
+                  <div className="flex w-full items-center justify-between border-t border-[var(--color-border-subtle)] pt-3 text-xs text-[var(--color-text-muted)]">
                     <span className="tabular-nums">
                       L{" "}
                       <span className="font-mono text-[var(--color-text-secondary)]">
@@ -624,7 +677,7 @@ export default function CryptoDashboard({
                       </span>
                     </span>
                   </div>
-                </article>
+                </button>
               );
             })}
           </div>
@@ -668,13 +721,23 @@ export default function CryptoDashboard({
                   return (
                     <tr
                       key={item.coin}
-                      className="transition-colors hover:bg-[var(--color-bg-surface-hover)]"
+                      onClick={() => setSelectedCoin(item.coin)}
+                      className="cursor-pointer transition-colors hover:bg-[var(--color-bg-surface-hover)]"
                     >
                       <td className="px-5 py-3.5 font-medium text-[var(--color-text-primary)]">
-                        <span className="uppercase">{item.coin}</span>{" "}
-                        <span className="text-xs font-normal text-[var(--color-text-muted)]">
-                          / USDT
-                        </span>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setSelectedCoin(item.coin);
+                          }}
+                          className="text-left font-medium text-[var(--color-text-primary)]"
+                        >
+                          <span className="uppercase">{item.coin}</span>{" "}
+                          <span className="text-xs font-normal text-[var(--color-text-muted)]">
+                            / USDT
+                          </span>
+                        </button>
                       </td>
                       <td className="px-4 py-3.5 text-right font-mono font-medium tabular-nums text-[var(--color-text-primary)]">
                         ${formatPrice(item.price)}
@@ -701,6 +764,8 @@ export default function CryptoDashboard({
           </div>
         )}
       </div>
+        </>
+      )}
     </div>
   );
 }
