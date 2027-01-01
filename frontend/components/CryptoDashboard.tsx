@@ -14,27 +14,46 @@ export default function CryptoDashboard({ endpoint, title }: CryptoDashboardProp
   const ws = useRef<WebSocket | null>(null);
 
   useEffect(() => {
-    const connect = () => {
-      ws.current = new WebSocket(`ws://localhost:8080${endpoint}`);
+    let cancelled = false;
+    let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
 
-      ws.current.onopen = () => setStatus("connected");
-      ws.current.onclose = () => {
+    const wsBaseUrl =
+      process.env.NEXT_PUBLIC_WS_URL ??
+      (window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1"
+        ? "ws://localhost:8080"
+        : "wss://real-time-api.shivam-gupta.in");
+
+    const connect = () => {
+      if (cancelled) return;
+      const socket = new WebSocket(`${wsBaseUrl}${endpoint}`);
+      ws.current = socket;
+
+      socket.onopen = () => setStatus("connected");
+      socket.onclose = () => {
         setStatus("disconnected");
-        setTimeout(connect, 3000); // Reconnect after 3 seconds
+        if (!cancelled) {
+          reconnectTimer = setTimeout(connect, 3000);
+        }
       };
 
-      ws.current.onmessage = (event) => {
-        const data = JSON.parse(event.data);
-        setPrices((prev) => {
-          setPrevPrices(prev);
-          return { ...prev, ...data };
-        });
+      socket.onmessage = (event) => {
+        try {
+          const data = JSON.parse(event.data);
+          setPrices((prev) => {
+            setPrevPrices(prev);
+            return { ...prev, ...data };
+          });
+        } catch {
+          // Ignore malformed frames
+        }
       };
     };
 
     connect();
 
     return () => {
+      cancelled = true;
+      if (reconnectTimer) clearTimeout(reconnectTimer);
       if (ws.current) ws.current.close();
     };
   }, [endpoint]);
