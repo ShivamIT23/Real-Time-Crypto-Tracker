@@ -1,6 +1,8 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
+import Select, { type StylesConfig } from "react-select";
+import { toast } from "sonner";
 
 interface CryptoDashboardProps {
   endpoint: string;
@@ -10,6 +12,76 @@ interface CryptoDashboardProps {
 type ConnectionStatus = "connecting" | "connected" | "disconnected";
 type SortMode = "default" | "price-desc" | "change-desc" | "alpha";
 type ViewMode = "grid" | "table";
+
+interface SortOption {
+  value: SortMode;
+  label: string;
+}
+
+const SORT_OPTIONS: SortOption[] = [
+  { value: "default", label: "Sort: Feed order" },
+  { value: "price-desc", label: "Sort: Highest price" },
+  { value: "change-desc", label: "Sort: Session %" },
+  { value: "alpha", label: "Sort: Ticker A–Z" },
+];
+
+const SORT_SELECT_STYLES: StylesConfig<SortOption, false> = {
+  control: (base, state) => ({
+    ...base,
+    minHeight: 40,
+    minWidth: 184,
+    backgroundColor: "var(--color-bg-surface)",
+    borderColor: state.isFocused
+      ? "var(--color-accent)"
+      : "var(--color-border-subtle)",
+    borderRadius: 8,
+    boxShadow: state.isFocused ? "0 0 0 1px var(--color-accent)" : "none",
+    fontSize: "0.875rem",
+    cursor: "pointer",
+    "&:hover": {
+      borderColor: state.isFocused
+        ? "var(--color-accent)"
+        : "var(--color-border-strong)",
+    },
+  }),
+  singleValue: (base) => ({
+    ...base,
+    color: "var(--color-text-secondary)",
+  }),
+  menu: (base) => ({
+    ...base,
+    backgroundColor: "var(--color-bg-surface)",
+    border: "1px solid var(--color-border-strong)",
+    borderRadius: 10,
+    boxShadow: "0 12px 28px -8px oklch(0 0 0 / 0.65)",
+    overflow: "hidden",
+    zIndex: 30,
+  }),
+  menuList: (base) => ({
+    ...base,
+    padding: 4,
+  }),
+  option: (base, state) => ({
+    ...base,
+    borderRadius: 6,
+    fontSize: "0.8125rem",
+    cursor: "pointer",
+    backgroundColor: state.isSelected
+      ? "var(--color-bg-subtle)"
+      : state.isFocused
+        ? "var(--color-bg-surface-hover)"
+        : "transparent",
+    color: state.isSelected
+      ? "var(--color-text-primary)"
+      : "var(--color-text-secondary)",
+  }),
+  indicatorSeparator: () => ({ display: "none" }),
+  dropdownIndicator: (base) => ({
+    ...base,
+    color: "var(--color-text-muted)",
+    paddingInline: 8,
+  }),
+};
 
 interface FeedState {
   prices: Record<string, number>;
@@ -139,15 +211,16 @@ export default function CryptoDashboard({
   const [viewMode, setViewMode] = useState<ViewMode>("grid");
 
   const pausedRef = useRef(paused);
-  pausedRef.current = paused;
+  const wasDisconnectedRef = useRef(false);
   const ws = useRef<WebSocket | null>(null);
+
+  useEffect(() => {
+    pausedRef.current = paused;
+  }, [paused]);
 
   useEffect(() => {
     let cancelled = false;
     let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
-
-    setFeed(INITIAL_FEED);
-    setStatus("connecting");
 
     const wsBaseUrl =
       process.env.NEXT_PUBLIC_WS_URL ??
@@ -162,12 +235,21 @@ export default function CryptoDashboard({
       ws.current = socket;
 
       socket.onopen = () => {
-        if (!cancelled) setStatus("connected");
+        if (cancelled) return;
+        setStatus("connected");
+        if (wasDisconnectedRef.current) {
+          wasDisconnectedRef.current = false;
+          toast.success("Reconnected to live feed", { id: "ws-status" });
+        }
       };
 
       socket.onclose = () => {
         if (cancelled) return;
         setStatus("disconnected");
+        if (!wasDisconnectedRef.current) {
+          wasDisconnectedRef.current = true;
+          toast.warning("Connection lost. Reconnecting…", { id: "ws-status" });
+        }
         reconnectTimer = setTimeout(connect, 3000);
       };
 
@@ -319,7 +401,11 @@ export default function CryptoDashboard({
           <button
             type="button"
             aria-pressed={paused}
-            onClick={() => setPaused((p) => !p)}
+            onClick={() => {
+              const next = !paused;
+              setPaused(next);
+              toast(next ? "Feed paused" : "Feed resumed", { id: "feed-pause" });
+            }}
             className="control-btn inline-flex min-h-[36px] items-center gap-1.5 rounded-lg px-3 text-xs font-medium"
           >
             {paused ? (
@@ -393,20 +479,18 @@ export default function CryptoDashboard({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <label htmlFor="sort-select" className="sr-only">
-            Sort pairs
-          </label>
-          <select
-            id="sort-select"
-            value={sortMode}
-            onChange={(e) => setSortMode(e.target.value as SortMode)}
-            className="min-h-[40px] rounded-lg border border-[var(--color-border-subtle)] bg-[var(--color-bg-surface)] px-3 text-sm text-[var(--color-text-secondary)]"
-          >
-            <option value="default">Sort: Feed order</option>
-            <option value="price-desc">Sort: Highest price</option>
-            <option value="change-desc">Sort: Session %</option>
-            <option value="alpha">Sort: Ticker A–Z</option>
-          </select>
+          <Select<SortOption, false>
+            instanceId="sort-select"
+            inputId="sort-select"
+            aria-label="Sort pairs"
+            isSearchable={false}
+            options={SORT_OPTIONS}
+            value={SORT_OPTIONS.find((opt) => opt.value === sortMode) ?? SORT_OPTIONS[0]}
+            onChange={(opt) => {
+              if (opt) setSortMode(opt.value);
+            }}
+            styles={SORT_SELECT_STYLES}
+          />
 
           <div
             role="group"

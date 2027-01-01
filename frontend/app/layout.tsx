@@ -1,5 +1,6 @@
 import type { Metadata, Viewport } from "next";
 import { Inter, JetBrains_Mono } from "next/font/google";
+import { Toaster } from "sonner";
 import "./globals.css";
 import Navbar from "@/components/Navbar";
 
@@ -44,6 +45,17 @@ export default function RootLayout({
         <main id="main-content" className="min-h-[calc(100dvh-76px)] pb-12">
           {children}
         </main>
+        <Toaster
+          theme="dark"
+          position="bottom-right"
+          toastOptions={{
+            style: {
+              background: "var(--color-bg-surface)",
+              border: "1px solid var(--color-border-strong)",
+              color: "var(--color-text-primary)",
+            },
+          }}
+        />
       </body>
     </html>
   );
