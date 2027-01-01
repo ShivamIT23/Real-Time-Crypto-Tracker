@@ -2,13 +2,27 @@ package handlers
 
 import (
 	"net/http"
+	"strings"
 
 	"github.com/ShivamIT23/Real-Time-Crypto-Tracker/backend/internal/ws"
 	"github.com/gorilla/websocket"
 )
 
+var allowedOrigins = map[string]bool{
+	"https://real-time-crypto.shivam-gupta.in":     true,
+	"https://real-time-crypto-tracker-six.vercel.app": true,
+	"http://localhost:3000":                        true,
+}
+
+// IsAllowedOrigin reports whether the request Origin is in the CORS/WebSocket allowlist.
+func IsAllowedOrigin(origin string) bool {
+	return allowedOrigins[strings.TrimRight(origin, "/")]
+}
+
 var upgrader = websocket.Upgrader{
-	CheckOrigin: func(r *http.Request) bool { return true },
+	CheckOrigin: func(r *http.Request) bool {
+		return IsAllowedOrigin(r.Header.Get("Origin"))
+	},
 }
 
 func ServeWS(hub *ws.Hub, w http.ResponseWriter, r *http.Request) {
